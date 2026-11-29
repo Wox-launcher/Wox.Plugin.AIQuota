@@ -39,7 +39,8 @@ import {
 } from "./claude-usage"
 import { CachedGrokUsageProvider, getGrokRemainingPercent, GrokPeriodType, GrokUsageProvider, GrokUsageSnapshot, shouldShowGrokReset, shouldShowGrokResult } from "./grok-usage"
 import { AntigravitySnapshot, CachedAntigravityUsageProvider } from "./antigravity-usage"
-import { CLAUDE_ICON, CODEX_ICON, CURSOR_ICON, GROK_BOT_ICON, GROK_ICON } from "./icons"
+import { CopilotUsageProvider, CopilotUsageSnapshot, formatCredits, formatLocalDateTime } from "./copilot-usage"
+import { CLAUDE_ICON, CODEX_ICON, COPILOT_ICON, CURSOR_ICON, GROK_BOT_ICON, GROK_ICON } from "./icons"
 
 export type BarFillMode = "remaining" | "used"
 
@@ -154,12 +155,15 @@ export class AIQuotaPlugin implements Plugin {
   private grokProvider: GrokUsageProvider
   private claudeProvider: ClaudeUsageProvider
   private antigravityProvider = new CachedAntigravityUsageProvider()
+  private copilotProvider: CopilotUsageProvider
 
-  constructor(provider?: UsageProvider, cursorProvider?: CursorUsageProvider, grokProvider?: GrokUsageProvider, claudeProvider?: ClaudeUsageProvider) {
+  constructor(provider?: UsageProvider, cursorProvider?: CursorUsageProvider, grokProvider?: GrokUsageProvider, claudeProvider?: ClaudeUsageProvider, copilotProvider?: CopilotUsageProvider) {
     this.provider = provider || new CachedCodexUsageProvider()
     this.cursorProvider = cursorProvider || new CachedCursorUsageProvider()
     this.grokProvider = grokProvider || new CachedGrokUsageProvider()
     this.claudeProvider = claudeProvider || new CachedClaudeUsageProvider()
+    // Copilot is on-demand only: it is never started or polled in the background.
+    this.copilotProvider = copilotProvider || new CopilotUsageProvider()
     this.init = this.init.bind(this)
     this.query = this.query.bind(this)
   }
@@ -259,6 +263,21 @@ export class AIQuotaPlugin implements Plugin {
       }
     }
 
+    if (includesProvider(filter, "copilot")) {
+      try {
+        const snapshot = forceRefresh ? await this.copilotProvider.refresh(ctx, this.api) : await this.copilotProvider.getSnapshot(ctx, this.api)
+        if (shouldShowCopilotResult(snapshot, filter)) {
+          results.push(...(await buildCopilotResults(snapshot, this.api, ctx, this.copilotProvider)))
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        await safeLog(this.api, ctx, "Error", "Failed to read Copilot usage: " + message)
+        if (filter === "copilot") {
+          results.push(buildCopilotErrorResult(message, this.api, ctx, this.copilotProvider))
+        }
+      }
+    }
+
     return results
   }
 }
@@ -270,7 +289,7 @@ export function shouldForceRefresh(search: string): boolean {
   return normalized === "refresh" || normalized === "reload" || normalized.endsWith(" refresh") || normalized.endsWith(" reload")
 }
 
-const usageProviders = ["cursor", "codex", "grok", "claude", "antigravity"] as const
+const usageProviders = ["cursor", "codex", "grok", "claude", "antigravity", "copilot"] as const
 
 type UsageProviderId = (typeof usageProviders)[number]
 export type UsageFilter = "all" | UsageProviderId
@@ -468,6 +487,106 @@ async function buildAntigravityResults(snapshot: AntigravitySnapshot, api: Publi
       85 - index
     )
   })
+}
+
+export function shouldShowCopilotResult(snapshot: CopilotUsageSnapshot, filter: UsageFilter): boolean {
+  if (filter === "copilot") {
+    return true
+  }
+  return snapshot.availability === "ready"
+}
+
+const COPILOT_GROUP_SCORE = 75
+
+export async function buildCopilotResults(snapshot: CopilotUsageSnapshot, api: PublicAPI, ctx: Context, provider: CopilotUsageProvider): Promise<Result[]> {
+  const strings = await readLocaleStrings(api, ctx)
+  const barMode = await readBarFillMode(api, ctx)
+  const groupName = await translate(api, ctx, "group_copilot", "Copilot")
+  const group = usageGroup(groupName, COPILOT_GROUP_SCORE)
+  const refreshActions = buildUsageRefreshActions(api, ctx, "Copilot", () => provider.refresh(ctx, api))
+
+  if (snapshot.availability !== "ready") {
+    const fallbacks: Record<string, string> = {
+      "not-installed": "GitHub Copilot CLI is not installed on this machine",
+      "not-signed-in": "Run copilot login on this machine",
+      "unsupported-protocol": "This Copilot CLI version is not supported yet",
+      "no-quota": "No AI credit quota reported by Copilot",
+      error: "Copilot usage unavailable"
+    }
+    const reason = await translate(api, ctx, "copilot_" + snapshot.availability.replace(/-/g, "_"), fallbacks[snapshot.availability])
+    const detail = snapshot.message && snapshot.availability !== "not-installed" ? reason + " · " + snapshot.message : reason
+    return [
+      groupedResult(
+        {
+          Id: "copilot-usage-overview",
+          Title: "i18n:copilot_result_title",
+          SubTitle: detail,
+          Icon: COPILOT_ICON,
+          Tails: [],
+          Actions: [buildCopyAction(api, "copy-copilot-error", "i18n:action_copy_error", detail), ...refreshActions]
+        },
+        group,
+        COPILOT_GROUP_SCORE
+      )
+    ]
+  }
+
+  const plan = snapshot.planName || groupName
+  const resetLocal = snapshot.resetsAt === null ? strings.timeUnknown : formatLocalDateTime(snapshot.resetsAt)
+  const resetIn = formatRelativeResetAt(snapshot.resetsAt, strings)
+  const percentUsed = snapshot.remainingPercent === null ? null : Math.round((100 - snapshot.remainingPercent) * 10) / 10
+  const subtitle = formatTemplate(
+    await translate(api, ctx, "copilot_credits_line", "%s · %s / %s used (%s%) · %s left · reset in %s (%s)"),
+    plan,
+    formatCredits(snapshot.usedCredits),
+    formatCredits(snapshot.entitlement),
+    percentUsed === null ? "?" : formatCredits(percentUsed),
+    formatCredits(snapshot.remainingCredits),
+    resetIn,
+    resetLocal
+  )
+  const barLabel = await translate(api, ctx, "window_credits", "Credits")
+
+  return [
+    groupedResult(
+      {
+        Id: "copilot-usage-credits",
+        Title: "i18n:copilot_result_title",
+        SubTitle: subtitle,
+        Icon: COPILOT_ICON,
+        Tails: [buildRemainingProgressTail(barLabel, snapshot.remainingPercent === null ? null : Math.round(snapshot.remainingPercent), barMode)],
+        Actions: [...refreshActions, buildCopyAction(api, "copy-copilot-summary", "i18n:action_copy_summary", subtitle)]
+      },
+      group,
+      COPILOT_GROUP_SCORE
+    )
+  ]
+}
+
+function buildCopyAction(api: PublicAPI, id: string, name: string, text: string): ResultAction {
+  return {
+    Id: id,
+    Name: name,
+    Action: async actionCtx => {
+      await api.Copy(actionCtx, {
+        type: "text",
+        text: text
+      })
+    }
+  }
+}
+
+function buildCopilotErrorResult(message: string, api: PublicAPI, ctx: Context, provider: CopilotUsageProvider): Result {
+  return {
+    Id: "copilot-usage-error",
+    Title: "i18n:copilot_error_title",
+    SubTitle: message,
+    Icon: COPILOT_ICON,
+    Group: "Copilot",
+    GroupScore: COPILOT_GROUP_SCORE,
+    Score: COPILOT_GROUP_SCORE,
+    Actions: [buildCopyAction(api, "copy-copilot-error", "i18n:action_copy_error", message), ...buildUsageRefreshActions(api, ctx, "Copilot", () => provider.refresh(ctx, api))]
+  }
 }
 
 export async function buildGrokResults(snapshot: GrokUsageSnapshot, api: PublicAPI, ctx: Context, provider: GrokUsageProvider): Promise<Result[]> {

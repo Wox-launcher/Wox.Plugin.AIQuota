@@ -21,6 +21,10 @@
     {
       "Command": "antigravity",
       "Description": "i18n:command_antigravity"
+    },
+    {
+      "Command": "copilot",
+      "Description": "i18n:command_copilot"
     }
   ],
   "Name": "i18n:plugin_name",
@@ -35,7 +39,7 @@
   "I18n": {
     "en_US": {
       "plugin_name": "AI Quota",
-      "plugin_desc": "Show Codex, Cursor, Claude, Grok, and Antigravity quotas inside Wox.",
+      "plugin_desc": "Show Codex, Cursor, Claude, Grok, Antigravity, and GitHub Copilot quotas inside Wox.",
       "result_title": "Codex Usage",
       "cursor_result_title": "Cursor Usage",
       "cursor_error_title": "Cursor usage unavailable",
@@ -105,11 +109,22 @@
       "unit_day_short": "d",
       "unit_hour_short": "h",
       "unit_minute_short": "m",
-      "duration_joiner": " "
+      "duration_joiner": " ",
+      "command_copilot": "Show GitHub Copilot usage",
+      "copilot_result_title": "Copilot Usage",
+      "copilot_error_title": "Copilot usage unavailable",
+      "group_copilot": "Copilot",
+      "window_credits": "Credits",
+      "copilot_credits_line": "%s · %s / %s used (%s%) · %s left · reset in %s (%s)",
+      "copilot_not_installed": "GitHub Copilot CLI is not installed on this machine",
+      "copilot_not_signed_in": "Run copilot login on this machine",
+      "copilot_unsupported_protocol": "This Copilot CLI version is not supported yet",
+      "copilot_no_quota": "No AI credit quota reported by Copilot",
+      "copilot_error": "Copilot usage unavailable"
     },
     "zh_CN": {
       "plugin_name": "AI Quota",
-      "plugin_desc": "在 Wox 中查看 Codex、Cursor、Claude、Grok 和 Antigravity 的配额。",
+      "plugin_desc": "在 Wox 中查看 Codex、Cursor、Claude、Grok、Antigravity 和 GitHub Copilot 的配额。",
       "result_title": "Codex Usage",
       "cursor_result_title": "Cursor Usage",
       "cursor_error_title": "Cursor 用量不可用",
@@ -179,7 +194,42 @@
       "unit_day_short": "天",
       "unit_hour_short": "小时",
       "unit_minute_short": "分钟",
-      "duration_joiner": ""
+      "duration_joiner": "",
+      "command_copilot": "显示 GitHub Copilot 用量",
+      "copilot_result_title": "Copilot 用量",
+      "copilot_error_title": "Copilot 用量不可用",
+      "group_copilot": "Copilot",
+      "window_credits": "额度",
+      "copilot_credits_line": "%s · 已用 %s / %s（%s%）· 剩余 %s · 重置还剩%s（%s）",
+      "copilot_not_installed": "本机未安装 GitHub Copilot CLI",
+      "copilot_not_signed_in": "请先在本机运行 copilot login",
+      "copilot_unsupported_protocol": "暂不支持此版本的 Copilot CLI",
+      "copilot_no_quota": "Copilot 未返回 AI 额度",
+      "copilot_error": "Copilot 用量不可用"
+    },
+    "pt_BR": {
+      "plugin_desc": "Mostra as cotas do Codex, Cursor, Claude, Grok, Antigravity e GitHub Copilot no Wox.",
+      "command_copilot": "Mostrar uso do GitHub Copilot",
+      "copilot_result_title": "Uso do Copilot",
+      "copilot_error_title": "Uso do Copilot indisponível",
+      "group_copilot": "Copilot",
+      "window_credits": "Créditos",
+      "copilot_credits_line": "%s · %s / %s usados (%s%) · %s restantes · renova em %s (%s)",
+      "copilot_not_installed": "O GitHub Copilot CLI não está instalado nesta máquina",
+      "copilot_not_signed_in": "Rode copilot login nesta máquina",
+      "copilot_unsupported_protocol": "Esta versão do Copilot CLI ainda não é suportada",
+      "copilot_no_quota": "O Copilot não informou cota de AI Credits",
+      "copilot_error": "Uso do Copilot indisponível",
+      "action_copy_summary": "Copiar resumo",
+      "action_copy_error": "Copiar erro",
+      "action_refresh": "Atualizar",
+      "action_retry": "Tentar de novo",
+      "time_unknown": "desconhecido",
+      "time_soon": "em breve",
+      "unit_day_short": "d",
+      "unit_hour_short": "h",
+      "unit_minute_short": "min",
+      "duration_joiner": " "
     }
   },
   "SupportedOS": ["windows", "darwin", "linux"],
@@ -213,6 +263,32 @@
         "Label": "Fill progress bars as quota is used",
         "DefaultValue": "false",
         "Tooltip": "When enabled, bars fill up as the quota is consumed and show the used percentage. When disabled, bars drain as the quota is consumed and show the remaining percentage."
+      }
+    },
+    {
+      "Type": "textbox",
+      "Value": {
+        "Key": "copilotCliPath",
+        "Label": "Copilot CLI path (optional)",
+        "DefaultValue": "",
+        "Tooltip": "Leave empty to auto-detect the npm-installed GitHub Copilot CLI. Accepts npm-loader.js, copilot.cmd or a copilot executable. Copilot usage is only queried when you run quota or quota copilot.",
+        "MaxLines": 1,
+        "Style": {
+          "Width": 420
+        }
+      }
+    },
+    {
+      "Type": "textbox",
+      "Value": {
+        "Key": "copilotPlanName",
+        "Label": "Copilot plan label (optional)",
+        "DefaultValue": "",
+        "Tooltip": "Leave empty to derive it from the monthly AI credit allowance (200 = Copilot Student).",
+        "MaxLines": 1,
+        "Style": {
+          "Width": 240
+        }
       }
     }
   ]
