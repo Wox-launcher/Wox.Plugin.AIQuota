@@ -1,5 +1,5 @@
 import { Context, PublicAPI, Query } from "@wox-launcher/wox-plugin"
-import { mkdtempSync, rmSync, writeFileSync } from "fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
 import { join } from "path"
 
@@ -254,6 +254,85 @@ setInterval(() => {}, 1000);
     await expect(queryCopilotQuota(spec("hang.js"), 800)).rejects.toThrow("did not answer within")
     expect(Date.now() - started).toBeLessThan(8000)
   }, 15000)
+
+  const linuxOnly = process.platform === "linux" ? test : test.skip
+
+  linuxOnly(
+    "kills the launcher and its unresponsive runtime grandchild after a timeout",
+    async () => {
+      // Mirrors the npm launcher: it starts the real runtime as a child, never answers, and both ignore SIGTERM.
+      const pidFile = join(dir, "pids.json")
+      writeFileSync(
+        join(dir, "launcher.js"),
+        `
+const { spawn } = require("child_process");
+const fs = require("fs");
+process.on("SIGTERM", () => {});
+const runtime = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });
+fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ launcher: process.pid, runtime: runtime.pid }));
+process.stdin.resume();
+setInterval(() => {}, 1000);
+`
+      )
+      const isAlive = (pid: number): boolean => {
+        try {
+          process.kill(pid, 0)
+        } catch {
+          return false
+        }
+        try {
+          // A zombie still answers signal 0; treat it as gone.
+          return !/^\d+ \(.*\) Z /.test(readFileSync("/proc/" + pid + "/stat", "utf8"))
+        } catch {
+          return false
+        }
+      }
+
+      await expect(queryCopilotQuota(spec("launcher.js"), 800)).rejects.toThrow("did not answer within")
+      const pids = JSON.parse(readFileSync(pidFile, "utf8")) as { launcher: number; runtime: number }
+      const deadline = Date.now() + 3000
+      while ((isAlive(pids.launcher) || isAlive(pids.runtime)) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      expect(isAlive(pids.launcher)).toBe(false)
+      expect(isAlive(pids.runtime)).toBe(false)
+    },
+    15000
+  )
+
+  linuxOnly(
+    "reaps a runtime left behind after a graceful launcher exit",
+    async () => {
+      const pidFile = join(dir, "orphan.json")
+      writeFileSync(
+        join(dir, "orphaning.js"),
+        fake(4).replace(
+          "conn.listen();",
+          `const { spawn } = require("child_process");
+const runtime = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+require("fs").writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ runtime: runtime.pid }));
+conn.listen();`
+        )
+      )
+      await expect(queryCopilotQuota(spec("orphaning.js"), 5000)).resolves.toMatchObject({ protocolVersion: 4 })
+      const { runtime } = JSON.parse(readFileSync(pidFile, "utf8")) as { runtime: number }
+      const deadline = Date.now() + 3000
+      let alive = true
+      while (alive && Date.now() < deadline) {
+        try {
+          process.kill(runtime, 0)
+          alive = !/^\d+ \(.*\) Z /.test(readFileSync("/proc/" + runtime + "/stat", "utf8"))
+        } catch {
+          alive = false
+        }
+        if (alive) {
+          await new Promise(resolve => setTimeout(resolve, 50))
+        }
+      }
+      expect(alive).toBe(false)
+    },
+    15000
+  )
 
   test("reports a missing executable as not installed", async () => {
     await expect(queryCopilotQuota({ command: join(dir, "missing-copilot"), args: [], shell: false }, 2000)).rejects.toMatchObject({ kind: "not-installed" })

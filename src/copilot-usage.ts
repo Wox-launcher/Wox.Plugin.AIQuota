@@ -19,6 +19,7 @@ export const COPILOT_CACHE_TTL_MS = 90 * 1000
 export const COPILOT_QUERY_TIMEOUT_MS = 15 * 1000
 export const SUPPORTED_COPILOT_PROTOCOL_VERSIONS = [3, 4]
 const GRACEFUL_STEP_TIMEOUT_MS = 3000
+const UNIX_KILL_GRACE_MS = 1000
 const PREMIUM_QUOTA_KEY = "premium_interactions"
 const RESET_DATE_MIN_LEAD_MS = 60 * 60 * 1000
 
@@ -313,6 +314,9 @@ export async function queryCopilotQuota(spec: CopilotLaunchSpec, timeoutMs: numb
     stdio: ["pipe", "pipe", "pipe"],
     shell: spec.shell,
     windowsHide: true,
+    // On macOS/Linux the npm launcher starts the native runtime as a grandchild. Give the CLI
+    // its own process group so cleanup can signal the whole tree (see killProcessGroup).
+    detached: process.platform !== "win32",
     env: process.env
   })
   let stderr = ""
@@ -403,8 +407,13 @@ async function shutdownCopilotCli(child: ChildProcess, connection: MessageConnec
   }
 
   // The npm loader starts the native runtime as a grandchild, so always reap the whole tree.
-  if (isRunning(child)) {
-    await killProcessTree(child)
+  if (process.platform === "win32") {
+    if (isRunning(child)) {
+      await killProcessTree(child)
+    }
+  } else {
+    // Even after a graceful launcher exit, a descendant may still hold the process group.
+    await killProcessGroup(child)
   }
 }
 
@@ -437,7 +446,28 @@ async function killProcessTree(child: ChildProcess): Promise<void> {
     await new Promise<void>(resolve => {
       execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => resolve())
     })
+    await waitForExit(child, GRACEFUL_STEP_TIMEOUT_MS)
   } else {
+    await killProcessGroup(child)
+  }
+}
+
+/**
+ * Unix: the CLI was spawned with `detached: true`, so its pid is also its process group id.
+ * Send SIGTERM to the whole group, then SIGKILL whatever is left after a short grace period.
+ */
+async function killProcessGroup(child: ChildProcess, graceMs: number = UNIX_KILL_GRACE_MS): Promise<void> {
+  const pid = child.pid
+  if (pid === undefined || !signalProcessGroup(pid, 0)) {
+    return
+  }
+  signalProcessGroup(pid, "SIGTERM")
+  await waitForExit(child, graceMs)
+  if (signalProcessGroup(pid, 0)) {
+    await delay(isRunning(child) ? 0 : Math.min(graceMs, 250))
+    signalProcessGroup(pid, "SIGKILL")
+  }
+  if (isRunning(child)) {
     try {
       child.kill("SIGKILL")
     } catch {
@@ -445,6 +475,25 @@ async function killProcessTree(child: ChildProcess): Promise<void> {
     }
   }
   await waitForExit(child, GRACEFUL_STEP_TIMEOUT_MS)
+}
+
+/** Returns false when the group no longer exists (ESRCH) or cannot be signalled. */
+function signalProcessGroup(pgid: number, signal: NodeJS.Signals | 0): boolean {
+  try {
+    process.kill(-pgid, signal)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function delay(ms: number): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve()
+  }
+  return new Promise(resolve => {
+    setTimeout(resolve, ms)
+  })
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
