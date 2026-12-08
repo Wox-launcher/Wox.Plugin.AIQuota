@@ -1,4 +1,4 @@
-import { Context, Plugin, PluginInitParams, PublicAPI, Query, Result, ResultAction, ResultTail } from "@wox-launcher/wox-plugin"
+import { Context, Plugin, PluginInitParams, PublicAPI, Query, RestoreQueryResultRequest, Result, ResultAction, ResultTail } from "@wox-launcher/wox-plugin"
 
 import {
   CachedCodexUsageProvider,
@@ -45,6 +45,7 @@ import { CLAUDE_ICON, CODEX_ICON, COPILOT_ICON, CURSOR_ICON, GROK_BOT_ICON, GROK
 export type BarFillMode = "remaining" | "used"
 
 const DEFAULT_BAR_FILL_MODE: BarFillMode = "remaining"
+const RESTORE_REFRESH_DEDUP_MS = 3000
 
 interface LocaleStrings {
   subtitleNoLiveData: string
@@ -156,6 +157,7 @@ export class AIQuotaPlugin implements Plugin {
   private claudeProvider: ClaudeUsageProvider
   private antigravityProvider = new CachedAntigravityUsageProvider()
   private copilotProvider: CopilotUsageProvider
+  private lastRestoreRefreshAt = new Map<string, number>()
 
   constructor(provider?: UsageProvider, cursorProvider?: CursorUsageProvider, grokProvider?: GrokUsageProvider, claudeProvider?: ClaudeUsageProvider, copilotProvider?: CopilotUsageProvider) {
     this.provider = provider || new CachedCodexUsageProvider()
@@ -166,6 +168,7 @@ export class AIQuotaPlugin implements Plugin {
     this.copilotProvider = copilotProvider || new CopilotUsageProvider()
     this.init = this.init.bind(this)
     this.query = this.query.bind(this)
+    this.restoreQueryResult = this.restoreQueryResult.bind(this)
   }
 
   async init(ctx: Context, initParams: PluginInitParams): Promise<void> {
@@ -280,6 +283,112 @@ export class AIQuotaPlugin implements Plugin {
 
     return results
   }
+
+  private shouldDedupRestoreRefresh(key: string): boolean {
+    const lastAt = this.lastRestoreRefreshAt.get(key)
+    return lastAt !== undefined && Date.now() - lastAt < RESTORE_REFRESH_DEDUP_MS
+  }
+
+  private markRestoreRefreshed(key: string): void {
+    this.lastRestoreRefreshAt.set(key, Date.now())
+  }
+
+  async restoreQueryResult(ctx: Context, request: RestoreQueryResultRequest): Promise<Result | null> {
+    if (this.api === null) {
+      throw new Error("Plugin has not been initialized")
+    }
+
+    const target = parseRestoreTarget(request)
+    if (target === null) {
+      return null
+    }
+    const targetIdentity = `${target.provider}:${target.key}`
+
+    if (target.provider === "codex") {
+      const snapshot = this.shouldDedupRestoreRefresh("codex") ? await this.provider.getSnapshot(ctx, this.api) : await this.provider.refresh(ctx, this.api)
+      if (listCodexWindows(snapshot.rateLimits).length === 0) {
+        if (snapshot.warnings.length > 0) {
+          throw new Error(snapshot.warnings.join("; "))
+        }
+        return null
+      }
+      this.markRestoreRefreshed("codex")
+      const built = await buildResults(snapshot, this.api, ctx, this.provider)
+      return built.find(item => item.IdentityKey === targetIdentity && item.Restore !== undefined) ?? null
+    }
+
+    if (target.provider === "claude") {
+      const snapshot = this.shouldDedupRestoreRefresh("claude") ? await this.claudeProvider.getSnapshot(ctx, this.api) : await this.claudeProvider.refresh(ctx, this.api)
+      if (snapshot.availability === "error") {
+        throw new Error(snapshot.warnings[0] || "Claude usage unavailable")
+      }
+      if (snapshot.availability !== "ready") {
+        return null
+      }
+      this.markRestoreRefreshed("claude")
+      const built = await buildClaudeResults(snapshot, this.api, ctx, this.claudeProvider)
+      return built.find(item => item.IdentityKey === targetIdentity && item.Restore !== undefined) ?? null
+    }
+
+    if (target.provider === "cursor" || target.provider === "grok-bot") {
+      const snapshot = this.shouldDedupRestoreRefresh("cursor") ? await this.cursorProvider.getSnapshot(ctx, this.api) : await this.cursorProvider.refresh(ctx, this.api)
+      if (snapshot.availability === "error") {
+        throw new Error(snapshot.warnings[0] || "Cursor usage unavailable")
+      }
+      if (snapshot.availability !== "ready") {
+        return null
+      }
+      this.markRestoreRefreshed("cursor")
+      if (target.provider === "grok-bot") {
+        if (snapshot.sandUsage === null) {
+          return null
+        }
+        const built = await buildGrokBotResults(snapshot, this.api, ctx, this.cursorProvider)
+        return built.find(item => item.IdentityKey === targetIdentity && item.Restore !== undefined) ?? null
+      }
+      const built = await buildCursorResults(snapshot, this.api, ctx, this.cursorProvider)
+      return built.find(item => item.IdentityKey === targetIdentity && item.Restore !== undefined) ?? null
+    }
+
+    if (target.provider === "grok") {
+      const snapshot = this.shouldDedupRestoreRefresh("grok") ? await this.grokProvider.getSnapshot(ctx, this.api) : await this.grokProvider.refresh(ctx, this.api)
+      if (snapshot.availability === "error") {
+        throw new Error(snapshot.warnings[0] || "Grok usage unavailable")
+      }
+      if (snapshot.availability !== "ready") {
+        return null
+      }
+      this.markRestoreRefreshed("grok")
+      const built = await buildGrokResults(snapshot, this.api, ctx, this.grokProvider)
+      return built.find(item => item.IdentityKey === targetIdentity && item.Restore !== undefined) ?? null
+    }
+
+    if (target.provider === "antigravity") {
+      const cached = this.antigravityProvider.getSnapshot()
+      const snapshot = this.shouldDedupRestoreRefresh("antigravity") && cached !== null ? cached : await this.antigravityProvider.refresh(ctx, this.api)
+      if (snapshot.status !== "ready") {
+        throw new Error("Antigravity usage is currently unavailable")
+      }
+      this.markRestoreRefreshed("antigravity")
+      const built = await buildAntigravityResults(snapshot, this.api, ctx, this.antigravityProvider)
+      return built.find(item => item.IdentityKey === targetIdentity && item.Restore !== undefined) ?? null
+    }
+
+    if (target.provider === "copilot") {
+      const snapshot = this.shouldDedupRestoreRefresh("copilot") ? await this.copilotProvider.getSnapshot(ctx, this.api) : await this.copilotProvider.refresh(ctx, this.api)
+      if (snapshot.availability === "error") {
+        throw new Error(snapshot.message || "Copilot usage unavailable")
+      }
+      if (snapshot.availability !== "ready") {
+        return null
+      }
+      this.markRestoreRefreshed("copilot")
+      const built = await buildCopilotResults(snapshot, this.api, ctx, this.copilotProvider)
+      return built.find(item => item.IdentityKey === targetIdentity && item.Restore !== undefined) ?? null
+    }
+
+    return null
+  }
 }
 
 export const plugin: Plugin = new AIQuotaPlugin()
@@ -344,17 +453,21 @@ export async function buildResults(snapshot: CodexUsageSnapshot, api: PublicAPI,
     const resetLabel = formatRelativeReset(windows[index], strings)
     const subtitle = planName !== null ? formatTemplate(strings.planResetIn, planName, resetLabel) : formatTemplate(strings.subtitleResetIn, label, resetLabel)
     results.push(
-      groupedResult(
-        {
-          Id: "codex-usage-" + slugify(label) + "-" + String(index),
-          Title: formatTemplate(strings.namedUsageTitle, strings.groupCodex, label),
-          SubTitle: subtitle,
-          Icon: CODEX_ICON,
-          Tails: [buildProgressTail(label, windows[index], barMode)],
-          Actions: commonActions
-        },
-        group,
-        100 - index
+      restorableDynamicResult(
+        groupedResult(
+          {
+            Id: "codex-usage-" + slugify(label) + "-" + String(index),
+            Title: formatTemplate(strings.namedUsageTitle, strings.groupCodex, label),
+            SubTitle: subtitle,
+            Icon: CODEX_ICON,
+            Tails: [buildProgressTail(label, windows[index], barMode)],
+            Actions: commonActions
+          },
+          group,
+          100 - index
+        ),
+        "codex",
+        codexWindowKey(windows[index], index)
       )
     )
   }
@@ -393,17 +506,21 @@ export async function buildClaudeResults(snapshot: ClaudeUsageSnapshot, api: Pub
     const window = windows[index]
     const label = claudeWindowLabel(window, strings)
     results.push(
-      groupedResult(
-        {
-          Id: "claude-usage-" + slugify(label) + "-" + String(index),
-          Title: formatTemplate(strings.namedUsageTitle, strings.groupClaude, label),
-          SubTitle: buildClaudeWindowSubtitle(planName, window, strings),
-          Icon: CLAUDE_ICON,
-          Tails: [buildRemainingProgressTail(claudeBarLabel(window, strings), getClaudeRemainingPercent(window.usedPercent), barMode)],
-          Actions: actions
-        },
-        group,
-        95 - index
+      restorableDynamicResult(
+        groupedResult(
+          {
+            Id: "claude-usage-" + slugify(label) + "-" + String(index),
+            Title: formatTemplate(strings.namedUsageTitle, strings.groupClaude, label),
+            SubTitle: buildClaudeWindowSubtitle(planName, window, strings),
+            Icon: CLAUDE_ICON,
+            Tails: [buildRemainingProgressTail(claudeBarLabel(window, strings), getClaudeRemainingPercent(window.usedPercent), barMode)],
+            Actions: actions
+          },
+          group,
+          95 - index
+        ),
+        "claude",
+        claudeWindowKey(window)
       )
     )
   }
@@ -411,17 +528,21 @@ export async function buildClaudeResults(snapshot: ClaudeUsageSnapshot, api: Pub
   const extra = formatClaudeExtraUsage(snapshot.extraUsage, strings)
   if (extra !== null) {
     results.push(
-      groupedResult(
-        {
-          Id: "claude-usage-extra",
-          Title: formatTemplate(strings.namedUsageTitle, strings.groupClaude, strings.windowClaudeExtra),
-          SubTitle: planName + " · " + extra,
-          Icon: CLAUDE_ICON,
-          Tails: [buildRemainingProgressTail(strings.windowClaudeExtra, getClaudeExtraRemainingPercent(snapshot.extraUsage), barMode)],
-          Actions: actions
-        },
-        group,
-        95 - results.length
+      restorableDynamicResult(
+        groupedResult(
+          {
+            Id: "claude-usage-extra",
+            Title: formatTemplate(strings.namedUsageTitle, strings.groupClaude, strings.windowClaudeExtra),
+            SubTitle: planName + " · " + extra,
+            Icon: CLAUDE_ICON,
+            Tails: [buildRemainingProgressTail(strings.windowClaudeExtra, getClaudeExtraRemainingPercent(snapshot.extraUsage), barMode)],
+            Actions: actions
+          },
+          group,
+          95 - results.length
+        ),
+        "claude",
+        "extra"
       )
     )
   }
@@ -474,17 +595,21 @@ async function buildAntigravityResults(snapshot: AntigravitySnapshot, api: Publi
   const barMode = await readBarFillMode(api, ctx)
   return snapshot.buckets.map((bucket, index) => {
     const label = bucket.window === "weekly" ? strings.windowWeek : bucket.window === "5h" ? strings.windowFiveHour : strings.windowLimit
-    return groupedResult(
-      {
-        Id: "antigravity-usage-" + bucket.id,
-        Title: group.name + " · " + bucket.group,
-        SubTitle: bucket.resetsAt === null ? label : formatTemplate(strings.subtitleResetIn, label, formatRelativeResetAt(bucket.resetsAt, strings)),
-        Icon: icon,
-        Tails: [buildRemainingProgressTail(label, bucket.remainingPercent, barMode)],
-        Actions: actions
-      },
-      group,
-      85 - index
+    return restorableDynamicResult(
+      groupedResult(
+        {
+          Id: "antigravity-usage-" + bucket.id,
+          Title: group.name + " · " + bucket.group,
+          SubTitle: bucket.resetsAt === null ? label : formatTemplate(strings.subtitleResetIn, label, formatRelativeResetAt(bucket.resetsAt, strings)),
+          Icon: icon,
+          Tails: [buildRemainingProgressTail(label, bucket.remainingPercent, barMode)],
+          Actions: actions
+        },
+        group,
+        85 - index
+      ),
+      "antigravity",
+      bucket.id
     )
   })
 }
@@ -548,17 +673,21 @@ export async function buildCopilotResults(snapshot: CopilotUsageSnapshot, api: P
   const barLabel = await translate(api, ctx, "window_credits", "Credits")
 
   return [
-    groupedResult(
-      {
-        Id: "copilot-usage-credits",
-        Title: "i18n:copilot_result_title",
-        SubTitle: subtitle,
-        Icon: COPILOT_ICON,
-        Tails: [buildRemainingProgressTail(barLabel, snapshot.remainingPercent === null ? null : Math.round(snapshot.remainingPercent), barMode)],
-        Actions: [...refreshActions, buildCopyAction(api, "copy-copilot-summary", "i18n:action_copy_summary", subtitle)]
-      },
-      group,
-      COPILOT_GROUP_SCORE
+    restorableDynamicResult(
+      groupedResult(
+        {
+          Id: "copilot-usage-credits",
+          Title: "i18n:copilot_result_title",
+          SubTitle: subtitle,
+          Icon: COPILOT_ICON,
+          Tails: [buildRemainingProgressTail(barLabel, snapshot.remainingPercent === null ? null : Math.round(snapshot.remainingPercent), barMode)],
+          Actions: [...refreshActions, buildCopyAction(api, "copy-copilot-summary", "i18n:action_copy_summary", subtitle)]
+        },
+        group,
+        COPILOT_GROUP_SCORE
+      ),
+      "copilot",
+      "credits"
     )
   ]
 }
@@ -618,17 +747,21 @@ export async function buildGrokResults(snapshot: GrokUsageSnapshot, api: PublicA
   const remaining = getGrokRemainingPercent(snapshot.creditUsagePercent)
   if (remaining !== null) {
     results.push(
-      groupedResult(
-        {
-          Id: "grok-usage-period",
-          Title: formatTemplate(strings.namedUsageTitle, strings.groupGrok, periodLabel),
-          SubTitle: formatTemplate(strings.grokPeriodReset, planName, periodLabel, formatRelativeResetAt(snapshot.billingCycleEnd, strings)),
-          Icon: GROK_ICON,
-          Tails: [buildRemainingProgressTail(periodLabel, remaining, barMode)],
-          Actions: actions
-        },
-        group,
-        80
+      restorableDynamicResult(
+        groupedResult(
+          {
+            Id: "grok-usage-period",
+            Title: formatTemplate(strings.namedUsageTitle, strings.groupGrok, periodLabel),
+            SubTitle: formatTemplate(strings.grokPeriodReset, planName, periodLabel, formatRelativeResetAt(snapshot.billingCycleEnd, strings)),
+            Icon: GROK_ICON,
+            Tails: [buildRemainingProgressTail(periodLabel, remaining, barMode)],
+            Actions: actions
+          },
+          group,
+          80
+        ),
+        "grok",
+        "period"
       )
     )
   }
@@ -642,17 +775,21 @@ export async function buildGrokResults(snapshot: GrokUsageSnapshot, api: PublicA
 
     const label = productBarLabel(product.product, strings)
     results.push(
-      groupedResult(
-        {
-          Id: "grok-usage-" + slugify(label) + "-" + String(index),
-          Title: formatTemplate(strings.namedUsageTitle, strings.groupGrok, label),
-          SubTitle: formatTemplate(strings.planResetIn, planName, formatRelativeResetAt(snapshot.billingCycleEnd, strings)),
-          Icon: GROK_ICON,
-          Tails: [buildRemainingProgressTail(label, productRemaining, barMode)],
-          Actions: actions
-        },
-        group,
-        80 - results.length
+      restorableDynamicResult(
+        groupedResult(
+          {
+            Id: "grok-usage-" + slugify(label) + "-" + String(index),
+            Title: formatTemplate(strings.namedUsageTitle, strings.groupGrok, label),
+            SubTitle: formatTemplate(strings.planResetIn, planName, formatRelativeResetAt(snapshot.billingCycleEnd, strings)),
+            Icon: GROK_ICON,
+            Tails: [buildRemainingProgressTail(label, productRemaining, barMode)],
+            Actions: actions
+          },
+          group,
+          80 - results.length
+        ),
+        "grok",
+        "product-" + slugify(product.product)
       )
     )
   }
@@ -680,21 +817,20 @@ export async function buildGrokResults(snapshot: GrokUsageSnapshot, api: PublicA
 export async function buildGrokBotResults(snapshot: CursorUsageSnapshot, api: PublicAPI, ctx: Context, provider: CursorUsageProvider): Promise<Result[]> {
   const strings = await readLocaleStrings(api, ctx)
   const barMode = await readBarFillMode(api, ctx)
+  const result = groupedResult(
+    {
+      Id: "grok-bot-usage-overview",
+      Title: "i18n:grok_bot_result_title",
+      SubTitle: buildGrokBotSubtitle(snapshot.sandUsage, snapshot.planName, strings),
+      Icon: GROK_BOT_ICON,
+      Tails: buildGrokBotTails(snapshot.sandUsage, strings, barMode),
+      Actions: buildCursorActions(api, ctx, provider)
+    },
+    usageGroup(strings.groupGrok, 80),
+    70
+  )
 
-  return [
-    groupedResult(
-      {
-        Id: "grok-bot-usage-overview",
-        Title: "i18n:grok_bot_result_title",
-        SubTitle: buildGrokBotSubtitle(snapshot.sandUsage, snapshot.planName, strings),
-        Icon: GROK_BOT_ICON,
-        Tails: buildGrokBotTails(snapshot.sandUsage, strings, barMode),
-        Actions: buildCursorActions(api, ctx, provider)
-      },
-      usageGroup(strings.groupGrok, 80),
-      70
-    )
-  ]
+  return [snapshot.sandUsage !== null ? restorableDynamicResult(result, "grok-bot", "overview") : result]
 }
 
 export async function buildCursorResults(snapshot: CursorUsageSnapshot, api: PublicAPI, ctx: Context, provider: CursorUsageProvider): Promise<Result[]> {
@@ -724,17 +860,21 @@ export async function buildCursorResults(snapshot: CursorUsageSnapshot, api: Pub
   const results: Result[] = []
   if (snapshot.requestUsage !== null) {
     results.push(
-      groupedResult(
-        {
-          Id: "cursor-usage-requests",
-          Title: formatTemplate(strings.namedUsageTitle, strings.groupCursor, strings.windowRequestsTitle),
-          SubTitle: subtitle,
-          Icon: CURSOR_ICON,
-          Tails: [buildRemainingProgressTail(strings.windowRequests, getRequestRemainingPercent(snapshot.requestUsage), barMode)],
-          Actions: actions
-        },
-        group,
-        90
+      restorableDynamicResult(
+        groupedResult(
+          {
+            Id: "cursor-usage-requests",
+            Title: formatTemplate(strings.namedUsageTitle, strings.groupCursor, strings.windowRequestsTitle),
+            SubTitle: subtitle,
+            Icon: CURSOR_ICON,
+            Tails: [buildRemainingProgressTail(strings.windowRequests, getRequestRemainingPercent(snapshot.requestUsage), barMode)],
+            Actions: actions
+          },
+          group,
+          90
+        ),
+        "cursor",
+        "requests"
       )
     )
     return results
@@ -744,51 +884,63 @@ export async function buildCursorResults(snapshot: CursorUsageSnapshot, api: Pub
   const otherRemaining = getOtherModelRemainingPercent(snapshot.planUsage)
   if (cursorRemaining !== null) {
     results.push(
-      groupedResult(
-        {
-          Id: "cursor-usage-models",
-          Title: formatTemplate(strings.namedUsageTitle, strings.groupCursor, strings.windowCursorModelsTitle),
-          SubTitle: subtitle,
-          Icon: CURSOR_ICON,
-          Tails: [buildRemainingProgressTail(strings.windowCursorModels, cursorRemaining, barMode)],
-          Actions: actions
-        },
-        group,
-        90
+      restorableDynamicResult(
+        groupedResult(
+          {
+            Id: "cursor-usage-models",
+            Title: formatTemplate(strings.namedUsageTitle, strings.groupCursor, strings.windowCursorModelsTitle),
+            SubTitle: subtitle,
+            Icon: CURSOR_ICON,
+            Tails: [buildRemainingProgressTail(strings.windowCursorModels, cursorRemaining, barMode)],
+            Actions: actions
+          },
+          group,
+          90
+        ),
+        "cursor",
+        "models"
       )
     )
   }
 
   if (otherRemaining !== null) {
     results.push(
-      groupedResult(
-        {
-          Id: "cursor-usage-other",
-          Title: formatTemplate(strings.namedUsageTitle, strings.groupCursor, strings.windowOtherModelsTitle),
-          SubTitle: subtitle,
-          Icon: CURSOR_ICON,
-          Tails: [buildRemainingProgressTail(strings.windowOtherModels, otherRemaining, barMode)],
-          Actions: actions
-        },
-        group,
-        89
+      restorableDynamicResult(
+        groupedResult(
+          {
+            Id: "cursor-usage-other",
+            Title: formatTemplate(strings.namedUsageTitle, strings.groupCursor, strings.windowOtherModelsTitle),
+            SubTitle: subtitle,
+            Icon: CURSOR_ICON,
+            Tails: [buildRemainingProgressTail(strings.windowOtherModels, otherRemaining, barMode)],
+            Actions: actions
+          },
+          group,
+          89
+        ),
+        "cursor",
+        "other"
       )
     )
   }
 
   if (results.length === 0 && snapshot.planUsage !== null && snapshot.planUsage.totalPercentUsed !== null) {
     results.push(
-      groupedResult(
-        {
-          Id: "cursor-usage-overview",
-          Title: "i18n:cursor_result_title",
-          SubTitle: subtitle,
-          Icon: CURSOR_ICON,
-          Tails: [buildRemainingProgressTail(strings.windowLimit, clamp(Math.round(100 - snapshot.planUsage.totalPercentUsed), 0, 100), barMode)],
-          Actions: actions
-        },
-        group,
-        90
+      restorableDynamicResult(
+        groupedResult(
+          {
+            Id: "cursor-usage-overview",
+            Title: "i18n:cursor_result_title",
+            SubTitle: subtitle,
+            Icon: CURSOR_ICON,
+            Tails: [buildRemainingProgressTail(strings.windowLimit, clamp(Math.round(100 - snapshot.planUsage.totalPercentUsed), 0, 100), barMode)],
+            Actions: actions
+          },
+          group,
+          90
+        ),
+        "cursor",
+        "overview"
       )
     )
   }
@@ -1027,6 +1179,59 @@ function groupedResult(result: Result, group: { name: string; score: number }, s
     Group: group.name,
     GroupScore: group.score
   }
+}
+
+function restorableDynamicResult(result: Result, provider: string, key: string): Result {
+  return {
+    ...result,
+    IdentityKey: `${provider}:${key}`,
+    Restore: {
+      Data: { provider, key },
+      Dynamic: true
+    }
+  }
+}
+
+function parseRestoreTarget(request: RestoreQueryResultRequest): { provider: string; key: string } | null {
+  const provider = String(request.Data?.provider || "").trim()
+  const key = String(request.Data?.key || "").trim()
+  if (provider && key) {
+    return { provider, key }
+  }
+
+  const identity = String(request.IdentityKey || "").trim()
+  const separator = identity.indexOf(":")
+  if (separator <= 0 || separator === identity.length - 1) {
+    return null
+  }
+
+  return {
+    provider: identity.slice(0, separator),
+    key: identity.slice(separator + 1)
+  }
+}
+
+function codexWindowKey(window: RateLimitWindowInfo, index: number): string {
+  if (window.windowDurationMins === 300) {
+    return "5h"
+  }
+  if (window.windowDurationMins === 10080) {
+    return "week"
+  }
+  if (window.windowDurationMins === 1440) {
+    return "day"
+  }
+  if (window.windowDurationMins !== null && window.windowDurationMins > 0) {
+    return `${window.windowDurationMins}m`
+  }
+  return `window-${index}`
+}
+
+function claudeWindowKey(window: ClaudeUsageWindow): string {
+  if (window.kind === "session" || window.kind === "weekly") {
+    return window.kind
+  }
+  return `scoped-${slugify(window.label)}`
 }
 
 function slugify(value: string): string {

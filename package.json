@@ -31,7 +31,7 @@
     "typescript-eslint": "^8.45.0"
   },
   "dependencies": {
-    "@wox-launcher/wox-plugin": "^0.0.138",
+    "@wox-launcher/wox-plugin": "^0.0.154",
     "vscode-jsonrpc": "10.0.0"
   }
 }
