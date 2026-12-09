@@ -1,6 +1,6 @@
 {
   "name": "wox-plugin-ai-quota",
-  "version": "0.1.0",
+  "version": "0.8.1",
   "scripts": {
     "build": "pnpm clean && ncc build src/index.ts -o dist && babel dist --out-dir dist && cp -r images dist && cp -r plugin.json dist",
     "package": "pnpm build && cd dist && zip -r ../Wox.Plugin.AIQuota.wox *.js *.json images",
