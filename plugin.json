@@ -36,8 +36,61 @@
   "Website": "https://github.com/Wox-launcher/Wox.Plugin.AIQuota",
   "Entry": "index.js",
   "Icon": "relative:images/app.svg",
+  "Widgets": [
+    {
+      "Id": "service-quota",
+      "Name": "i18n:widget_name",
+      "Template": "gauges",
+      "PreviewMetrics": [
+        {
+          "Label": "Codex",
+          "Value": "75%",
+          "Fraction": 0.75
+        }
+      ],
+      "SettingDefinitions": [
+        {
+          "Type": "select",
+          "Value": {
+            "Key": "service",
+            "Label": "i18n:widget_service",
+            "DefaultValue": "codex",
+            "Options": [
+              {
+                "Label": "Codex",
+                "Value": "codex"
+              },
+              {
+                "Label": "Claude",
+                "Value": "claude"
+              },
+              {
+                "Label": "Cursor",
+                "Value": "cursor"
+              },
+              {
+                "Label": "Grok",
+                "Value": "grok"
+              },
+              {
+                "Label": "Antigravity",
+                "Value": "antigravity"
+              },
+              {
+                "Label": "GitHub Copilot",
+                "Value": "copilot"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
   "I18n": {
     "en_US": {
+      "widget_name": "Remaining AI quota",
+      "widget_service": "Service",
+      "widget_empty": "No quota available",
       "plugin_name": "AI Quota",
       "plugin_desc": "Show Codex, Cursor, Claude, Grok, Antigravity, and GitHub Copilot quotas inside Wox.",
       "result_title": "Codex Usage",
@@ -49,8 +102,8 @@
       "grok_bot_result_title": "Grok Bot Usage",
       "grok_error_title": "Grok usage unavailable",
       "antigravity_result_title": "Antigravity Usage",
-      "antigravity_app_not_running": "Open the Antigravity App and sign in to see your quota",
-      "antigravity_no_live_data": "No live Antigravity usage data",
+      "antigravity_cli_not_found": "Install Antigravity CLI v1.5.22 or later to see your quota",
+      "antigravity_no_live_data": "Quota unavailable. Run agy usage --json in a terminal for details.",
       "command_cursor": "Show Cursor usage",
       "command_codex": "Show Codex usage",
       "command_grok": "Show Grok usage",
@@ -123,6 +176,9 @@
       "copilot_error": "Copilot usage unavailable"
     },
     "zh_CN": {
+      "widget_name": "AI 剩余额度",
+      "widget_service": "服务",
+      "widget_empty": "暂无可用额度",
       "plugin_name": "AI Quota",
       "plugin_desc": "在 Wox 中查看 Codex、Cursor、Claude、Grok、Antigravity 和 GitHub Copilot 的配额。",
       "result_title": "Codex Usage",
@@ -134,8 +190,8 @@
       "grok_bot_result_title": "Grok Bot Usage",
       "grok_error_title": "Grok 用量不可用",
       "antigravity_result_title": "Antigravity 用量",
-      "antigravity_app_not_running": "请打开 Antigravity 桌面端并登录以查看额度",
-      "antigravity_no_live_data": "暂无 Antigravity 实时额度数据",
+      "antigravity_cli_not_found": "请安装 Antigravity CLI v1.5.22 或更高版本以查看配额",
+      "antigravity_no_live_data": "暂时无法获取配额。请在终端运行 agy usage --json 查看详情。",
       "command_cursor": "显示 Cursor 用量",
       "command_codex": "显示 Codex 用量",
       "command_grok": "显示 Grok 用量",
@@ -208,7 +264,12 @@
       "copilot_error": "Copilot 用量不可用"
     },
     "pt_BR": {
+      "widget_name": "Cota de IA restante",
+      "widget_service": "Serviço",
+      "widget_empty": "Sem cota disponível",
       "plugin_desc": "Mostra as cotas do Codex, Cursor, Claude, Grok, Antigravity e GitHub Copilot no Wox.",
+      "antigravity_cli_not_found": "Instale a versão 1.5.22 ou posterior da CLI do Antigravity para ver sua cota",
+      "antigravity_no_live_data": "Cota indisponível. Execute agy usage --json no terminal para ver os detalhes.",
       "command_copilot": "Mostrar uso do GitHub Copilot",
       "copilot_result_title": "Uso do Copilot",
       "copilot_error_title": "Uso do Copilot indisponível",

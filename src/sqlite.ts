@@ -55,6 +55,7 @@ async function runPythonSqliteQuery(databasePath: string, sql: string, timeoutMs
 export async function runExecFile(command: string, args: string[], timeoutMs: number): Promise<{ stdout: string; stderr: string }> {
   return execFileAsync(command, args, {
     encoding: "utf8",
+    windowsHide: true,
     timeout: timeoutMs,
     maxBuffer: 1024 * 1024
   })

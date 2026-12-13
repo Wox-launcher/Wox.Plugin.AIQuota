@@ -6,6 +6,7 @@ import { CodexUsageSnapshot, UsageProvider } from "./codex-usage"
 import { CopilotUsageProvider, CopilotUsageSnapshot } from "./copilot-usage"
 import { CursorUsageProvider, CursorUsageSnapshot } from "./cursor-usage"
 import { GrokUsageProvider, GrokUsageSnapshot } from "./grok-usage"
+import { ANTIGRAVITY_ICON, CLAUDE_ICON, CODEX_ICON, COPILOT_ICON, GROK_ICON } from "./icons"
 import { AIQuotaPlugin } from "./index"
 
 const ctx = {} as Context
@@ -152,6 +153,7 @@ test("marks live quota rows as Dynamic restore targets and omits missing/error r
   jest.spyOn(CachedAntigravityUsageProvider.prototype, "start").mockImplementation(() => {})
   jest.spyOn(CachedAntigravityUsageProvider.prototype, "getSnapshot").mockReturnValue({
     status: "ready",
+    fetchedAt: Date.now(),
     buckets: [{ id: "gemini-5h", group: "Gemini", window: "5h", remainingPercent: 80, resetsAt: null }]
   })
 
@@ -176,7 +178,7 @@ test("marks live quota rows as Dynamic restore targets and omits missing/error r
   jest.mocked(codex.getSnapshot).mockRejectedValueOnce(new Error("codex failed"))
   jest.mocked(claude.getSnapshot).mockResolvedValueOnce(makeClaudeSnapshot("unavailable"))
   jest.mocked(cursor.getSnapshot).mockResolvedValueOnce(makeCursorSnapshot("error"))
-  jest.spyOn(CachedAntigravityUsageProvider.prototype, "getSnapshot").mockReturnValueOnce({ status: "app_not_running" })
+  jest.spyOn(CachedAntigravityUsageProvider.prototype, "getSnapshot").mockReturnValueOnce({ status: "cli_not_found" })
 
   const codexErr = await plugin.query(ctx, { ...baseQuery, Command: "codex" })
   expect(codexErr[0]?.Restore).toBeUndefined()
@@ -184,7 +186,7 @@ test("marks live quota rows as Dynamic restore targets and omits missing/error r
   expect(claudeUnavailable[0]?.Restore).toBeUndefined()
   const cursorErr = await plugin.query(ctx, { ...baseQuery, Command: "cursor" })
   expect(cursorErr[0]?.Restore).toBeUndefined()
-  jest.spyOn(CachedAntigravityUsageProvider.prototype, "refresh").mockResolvedValueOnce({ status: "app_not_running" })
+  jest.spyOn(CachedAntigravityUsageProvider.prototype, "refresh").mockResolvedValueOnce({ status: "cli_not_found" })
   const agUnavailable = await plugin.query(ctx, { ...baseQuery, Command: "antigravity" })
   expect(agUnavailable[0]?.Restore).toBeUndefined()
 })
@@ -223,6 +225,7 @@ test("restoreQueryResult refreshes live usage, returns null when unavailable, an
   jest.spyOn(CachedAntigravityUsageProvider.prototype, "start").mockImplementation(() => {})
   const agRefresh = jest.spyOn(CachedAntigravityUsageProvider.prototype, "refresh").mockResolvedValue({
     status: "ready",
+    fetchedAt: Date.now(),
     buckets: [{ id: "gemini-5h", group: "Gemini", window: "5h", remainingPercent: 42, resetsAt: null }]
   })
 
@@ -254,8 +257,8 @@ test("restoreQueryResult refreshes live usage, returns null when unavailable, an
   expect(codex.getSnapshot).toHaveBeenCalledTimes(1)
   expect(restoredCodexWeek?.IdentityKey).toBe("codex:week")
 
-  // Transient error (e.g. Antigravity app not running) throws so Wox keeps the saved snapshot.
-  agRefresh.mockResolvedValueOnce({ status: "app_not_running" })
+  // Transient error (e.g. Antigravity CLI unavailable) throws so Wox keeps the saved snapshot.
+  agRefresh.mockResolvedValueOnce({ status: "cli_not_found" })
   await expect(
     plugin.restoreQueryResult(ctx, {
       IdentityKey: "antigravity:gemini-5h",
@@ -291,4 +294,45 @@ test("restoreQueryResult refreshes live usage, returns null when unavailable, an
       Env: env
     })
   ).resolves.toBeNull()
+})
+
+test("widget reads each service once and isolates provider failures", async () => {
+  const codex = { start: jest.fn(), invalidate: jest.fn(), getSnapshot: jest.fn().mockResolvedValue(makeCodexSnapshot()), refresh: jest.fn() }
+  const cursor = { start: jest.fn(), invalidate: jest.fn(), getSnapshot: jest.fn().mockRejectedValue(new Error("offline")), refresh: jest.fn() }
+  const grok = { start: jest.fn(), invalidate: jest.fn(), getSnapshot: jest.fn().mockResolvedValue(makeGrokSnapshot()), refresh: jest.fn() }
+  const claude = { start: jest.fn(), invalidate: jest.fn(), getSnapshot: jest.fn().mockResolvedValue(makeClaudeSnapshot()), refresh: jest.fn() }
+  const copilot = { getSnapshot: jest.fn().mockResolvedValue(makeCopilotSnapshot()), getCachedSnapshot: jest.fn().mockReturnValue(null) } as unknown as CopilotUsageProvider
+  jest.spyOn(CachedAntigravityUsageProvider.prototype, "start").mockImplementation(() => {})
+  jest
+    .spyOn(CachedAntigravityUsageProvider.prototype, "getSnapshot")
+    .mockReturnValue({ status: "ready", fetchedAt: Date.now(), buckets: [{ id: "example", group: "Gemini", window: "weekly", remainingPercent: 40, resetsAt: null }] })
+  try {
+    const plugin = new AIQuotaPlugin(codex, cursor, grok, claude, copilot)
+    await plugin.init(ctx, { API: makeApi(), PluginDirectory: "" })
+    const instances = ["codex", "cursor", "grok", "claude", "copilot", "antigravity", "codex"].map((service, index) => ({
+      WidgetId: "service-quota",
+      InstanceId: String(index),
+      Settings: { service }
+    }))
+    const { Snapshots } = await plugin.getWidgetSnapshots(ctx, { Reason: "open", Instances: instances })
+    expect(Snapshots.map(s => s.InstanceId)).toEqual(instances.map(r => r.InstanceId))
+    expect(Snapshots[0].Gauges?.[0]).toMatchObject({ Fraction: 0.75, Value: "75%" })
+    expect(Snapshots[0].UpdatedAtMs).toEqual(expect.any(Number))
+    expect(Snapshots.filter(s => !s.Error).map(s => s.TitleIcon)).toEqual(
+      [CODEX_ICON, GROK_ICON, CLAUDE_ICON, COPILOT_ICON, ANTIGRAVITY_ICON, CODEX_ICON].map(icon => icon.ImageType + ":" + icon.ImageData)
+    )
+    for (const snapshot of Snapshots) {
+      for (const gauge of snapshot.Gauges ?? []) {
+        expect(gauge).not.toHaveProperty("Subtitle")
+        expect(gauge).not.toHaveProperty("Tooltip")
+      }
+    }
+    expect(Snapshots[1].Error).toBeTruthy()
+    for (const i of [2, 3, 4, 5, 6]) expect(Snapshots[i].Gauges?.length).toBeGreaterThan(0)
+    expect(codex.getSnapshot).toHaveBeenCalledTimes(1)
+    await plugin.getWidgetSnapshots(ctx, { Reason: "background", Instances: [instances[4]] })
+    expect(copilot.getSnapshot).toHaveBeenCalledTimes(1)
+  } finally {
+    jest.restoreAllMocks()
+  }
 })

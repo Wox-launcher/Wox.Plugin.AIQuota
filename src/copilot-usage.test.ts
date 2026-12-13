@@ -165,7 +165,7 @@ describe("plugin integration", () => {
     jest.spyOn(claude, "start").mockResolvedValue(undefined)
     jest.spyOn(claude, "getSnapshot").mockResolvedValue(createEmptyClaudeSnapshot())
     jest.spyOn(CachedAntigravityUsageProvider.prototype, "start").mockImplementation(() => {})
-    jest.spyOn(CachedAntigravityUsageProvider.prototype, "getSnapshot").mockReturnValue({ status: "app_not_running" })
+    jest.spyOn(CachedAntigravityUsageProvider.prototype, "getSnapshot").mockReturnValue({ status: "cli_not_found" })
     return new AIQuotaPlugin(codex, cursor, grok, claude, copilot)
   }
 

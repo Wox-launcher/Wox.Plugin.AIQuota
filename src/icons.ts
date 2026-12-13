@@ -1,5 +1,7 @@
 import { WoxImage } from "@wox-launcher/wox-plugin"
 
+export const ANTIGRAVITY_ICON: WoxImage = { ImageType: "relative", ImageData: "images/antigravity.svg" }
+
 export const CODEX_ICON: WoxImage = {
   ImageType: "svg",
   ImageData:

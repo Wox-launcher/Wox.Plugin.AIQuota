@@ -1,3 +1,4 @@
+import type { GetWidgetSnapshotsOption, GetWidgetSnapshotsResult, WidgetMetric, WidgetSnapshot } from "@wox-launcher/wox-plugin"
 import { Context, Plugin, PluginInitParams, PublicAPI, Query, RestoreQueryResultRequest, Result, ResultAction, ResultTail } from "@wox-launcher/wox-plugin"
 
 import {
@@ -40,7 +41,7 @@ import {
 import { CachedGrokUsageProvider, getGrokRemainingPercent, GrokPeriodType, GrokUsageProvider, GrokUsageSnapshot, shouldShowGrokReset, shouldShowGrokResult } from "./grok-usage"
 import { AntigravitySnapshot, CachedAntigravityUsageProvider } from "./antigravity-usage"
 import { CopilotUsageProvider, CopilotUsageSnapshot, formatCredits, formatLocalDateTime } from "./copilot-usage"
-import { CLAUDE_ICON, CODEX_ICON, COPILOT_ICON, CURSOR_ICON, GROK_BOT_ICON, GROK_ICON } from "./icons"
+import { ANTIGRAVITY_ICON, CLAUDE_ICON, CODEX_ICON, COPILOT_ICON, CURSOR_ICON, GROK_BOT_ICON, GROK_ICON } from "./icons"
 
 export type BarFillMode = "remaining" | "used"
 
@@ -168,6 +169,7 @@ export class AIQuotaPlugin implements Plugin {
     this.copilotProvider = copilotProvider || new CopilotUsageProvider()
     this.init = this.init.bind(this)
     this.query = this.query.bind(this)
+    this.getWidgetSnapshots = this.getWidgetSnapshots.bind(this)
     this.restoreQueryResult = this.restoreQueryResult.bind(this)
   }
 
@@ -179,6 +181,101 @@ export class AIQuotaPlugin implements Plugin {
     await this.claudeProvider.start(ctx, this.api)
     this.antigravityProvider.start(ctx, this.api)
     await safeLog(this.api, ctx, "Info", "AI Quota plugin initialized")
+  }
+
+  /** Instances pinned to the same service share a single provider read. */
+  async getWidgetSnapshots(ctx: Context, option: GetWidgetSnapshotsOption): Promise<GetWidgetSnapshotsResult> {
+    if (!this.api) throw new Error("Plugin is not initialized")
+    const api = this.api
+    const strings = await readLocaleStrings(api, ctx)
+    const batches = new Map<UsageProviderId, Promise<Omit<WidgetSnapshot, "InstanceId">>>()
+    const snapshots = await Promise.all(
+      option.Instances.filter(r => r.WidgetId === "service-quota").map(async request => {
+        const service = usageProviders.find(id => id === (request.Settings.service || "codex"))
+        if (!service) return { InstanceId: request.InstanceId, Error: "Unknown service" }
+        let card = batches.get(service)
+        if (!card) {
+          card = this.quotaCard(ctx, api, service, strings, option.Reason)
+          batches.set(service, card)
+        }
+        try {
+          return { InstanceId: request.InstanceId, ...(await card) }
+        } catch {
+          // An unavailable provider must not discard another service's successful snapshot.
+          return { InstanceId: request.InstanceId, Error: "Quota fetch failed" }
+        }
+      })
+    )
+    return { Snapshots: snapshots }
+  }
+
+  private async quotaCard(ctx: Context, api: PublicAPI, service: UsageProviderId, strings: LocaleStrings, reason: GetWidgetSnapshotsOption["Reason"]): Promise<Omit<WidgetSnapshot, "InstanceId">> {
+    const gauges: WidgetMetric[] = []
+    const manual = reason === "manual"
+    let updated: number | undefined
+    let empty = "i18n:widget_empty"
+    const add = (label: string, percent: number | null) => {
+      if (percent === null || !Number.isFinite(percent)) return
+      const value = clamp(percent, 0, 100)
+      gauges.push({ Label: label, Value: Number(value.toFixed(1)) + "%", Fraction: value / 100 })
+    }
+    switch (service) {
+      case "codex": {
+        const data = manual ? await this.provider.refresh(ctx, api) : await this.provider.getSnapshot(ctx, api)
+        updated = data.fetchedAt
+        for (const window of listCodexWindows(data.rateLimits)) add(resolveCodexWindowLabel(window, toCodexWindowLabels(strings)), getRemainingPercent(window))
+        break
+      }
+      case "claude": {
+        const data = manual ? await this.claudeProvider.refresh(ctx, api) : await this.claudeProvider.getSnapshot(ctx, api)
+        updated = data.fetchedAt
+        for (const window of listClaudeDisplayWindows(data.windows)) add(claudeWindowLabel(window, strings), getClaudeRemainingPercent(window.usedPercent))
+        add(strings.windowClaudeExtra, getClaudeExtraRemainingPercent(data.extraUsage))
+        break
+      }
+      case "cursor": {
+        const data = manual ? await this.cursorProvider.refresh(ctx, api) : await this.cursorProvider.getSnapshot(ctx, api)
+        updated = data.fetchedAt
+        if (data.requestUsage) {
+          add(strings.windowRequests, getRequestRemainingPercent(data.requestUsage))
+        } else {
+          add(strings.windowCursorModels, getCursorModelRemainingPercent(data.planUsage))
+          add(strings.windowOtherModels, getOtherModelRemainingPercent(data.planUsage))
+          if (!gauges.length && data.planUsage?.totalPercentUsed != null) add(strings.windowLimit, 100 - data.planUsage.totalPercentUsed)
+        }
+        break
+      }
+      case "grok": {
+        const data = manual ? await this.grokProvider.refresh(ctx, api) : await this.grokProvider.getSnapshot(ctx, api)
+        updated = data.fetchedAt
+        add(grokPeriodLabel(data.periodType, strings), getGrokRemainingPercent(data.creditUsagePercent))
+        for (const product of data.productUsage) add(productBarLabel(product.product, strings), getGrokRemainingPercent(product.usagePercent))
+        break
+      }
+      case "antigravity": {
+        const data = (!manual && this.antigravityProvider.getSnapshot()) || (await this.antigravityProvider.refresh(ctx, api))
+        if (data.status === "ready") {
+          updated = data.fetchedAt
+          for (const bucket of data.buckets) {
+            const window = bucket.window === "weekly" ? strings.windowWeek : bucket.window === "5h" ? strings.windowFiveHour : strings.windowLimit
+            const group = bucket.group.replace(/\s+models$/i, "")
+            add(window + " · " + group, bucket.remainingPercent)
+          }
+        } else empty = "i18n:antigravity_" + data.status
+        break
+      }
+      case "copilot": {
+        // Copilot CLI stays on demand even when the host asks for a background batch.
+        const data = reason === "background" ? this.copilotProvider.getCachedSnapshot() : manual ? await this.copilotProvider.refresh(ctx, api) : await this.copilotProvider.getSnapshot(ctx, api)
+        if (!data) return { Error: "No cached Copilot quota" }
+        updated = data.fetchedAt
+        if (data.availability === "ready") add("i18n:window_credits", data.remainingPercent)
+        else empty = "i18n:copilot_" + data.availability.replace(/-/g, "_")
+        break
+      }
+    }
+    const { title, icon } = quotaCardHeaders[service]
+    return { Title: title, TitleIcon: icon.ImageType + ":" + icon.ImageData, UpdatedAtMs: updated, Gauges: gauges, EmptyState: { Title: empty } }
   }
 
   async query(ctx: Context, query: Query): Promise<Result[]> {
@@ -258,7 +355,7 @@ export class AIQuotaPlugin implements Plugin {
 
     if (includesProvider(filter, "antigravity")) {
       let snapshot = this.antigravityProvider.getSnapshot()
-      if (forceRefresh || (filter === "antigravity" && (snapshot === null || snapshot.status === "app_not_running"))) {
+      if (forceRefresh || (filter === "antigravity" && (snapshot === null || snapshot.status === "cli_not_found"))) {
         snapshot = await this.antigravityProvider.refresh(ctx, this.api)
       }
       if (snapshot !== null && (snapshot.status === "ready" || filter === "antigravity")) {
@@ -399,6 +496,15 @@ export function shouldForceRefresh(search: string): boolean {
 }
 
 const usageProviders = ["cursor", "codex", "grok", "claude", "antigravity", "copilot"] as const
+
+const quotaCardHeaders = {
+  codex: { title: "Codex", icon: CODEX_ICON },
+  claude: { title: "Claude", icon: CLAUDE_ICON },
+  cursor: { title: "Cursor", icon: CURSOR_ICON },
+  grok: { title: "Grok", icon: GROK_ICON },
+  copilot: { title: "GitHub Copilot", icon: COPILOT_ICON },
+  antigravity: { title: "Antigravity", icon: ANTIGRAVITY_ICON }
+}
 
 type UsageProviderId = (typeof usageProviders)[number]
 export type UsageFilter = "all" | UsageProviderId
@@ -569,12 +675,11 @@ export async function buildClaudeResults(snapshot: ClaudeUsageSnapshot, api: Pub
 
 async function buildAntigravityResults(snapshot: AntigravitySnapshot, api: PublicAPI, ctx: Context, provider: CachedAntigravityUsageProvider): Promise<Result[]> {
   const group = usageGroup("Antigravity", 85)
-  const icon = { ImageType: "relative", ImageData: "images/antigravity.svg" } as const
   const actions = buildUsageRefreshActions(api, ctx, group.name, () => provider.refresh(ctx, api))
   if (snapshot.status !== "ready") {
     const messages = {
-      app_not_running: "Open the Antigravity App and sign in to see your quota",
-      no_live_data: "No live Antigravity usage data"
+      cli_not_found: "Install Antigravity CLI v1.5.22 or later to see your quota",
+      no_live_data: "Quota unavailable. Run agy usage --json in a terminal for details."
     }
     return [
       groupedResult(
@@ -582,7 +687,7 @@ async function buildAntigravityResults(snapshot: AntigravitySnapshot, api: Publi
           Id: "antigravity-usage-overview",
           Title: "i18n:antigravity_result_title",
           SubTitle: await translate(api, ctx, "antigravity_" + snapshot.status, messages[snapshot.status]),
-          Icon: icon,
+          Icon: ANTIGRAVITY_ICON,
           Actions: actions
         },
         group,
@@ -601,7 +706,7 @@ async function buildAntigravityResults(snapshot: AntigravitySnapshot, api: Publi
           Id: "antigravity-usage-" + bucket.id,
           Title: group.name + " · " + bucket.group,
           SubTitle: bucket.resetsAt === null ? label : formatTemplate(strings.subtitleResetIn, label, formatRelativeResetAt(bucket.resetsAt, strings)),
-          Icon: icon,
+          Icon: ANTIGRAVITY_ICON,
           Tails: [buildRemainingProgressTail(label, bucket.remainingPercent, barMode)],
           Actions: actions
         },
