@@ -175,11 +175,6 @@ export class AIQuotaPlugin implements Plugin {
 
   async init(ctx: Context, initParams: PluginInitParams): Promise<void> {
     this.api = initParams.API
-    await this.provider.start(ctx, this.api)
-    await this.cursorProvider.start(ctx, this.api)
-    await this.grokProvider.start(ctx, this.api)
-    await this.claudeProvider.start(ctx, this.api)
-    this.antigravityProvider.start(ctx, this.api)
     await safeLog(this.api, ctx, "Info", "AI Quota plugin initialized")
   }
 
@@ -355,7 +350,7 @@ export class AIQuotaPlugin implements Plugin {
 
     if (includesProvider(filter, "antigravity")) {
       let snapshot = this.antigravityProvider.getSnapshot()
-      if (forceRefresh || (filter === "antigravity" && (snapshot === null || snapshot.status === "cli_not_found"))) {
+      if (forceRefresh || snapshot === null || (filter === "antigravity" && snapshot.status === "cli_not_found")) {
         snapshot = await this.antigravityProvider.refresh(ctx, this.api)
       }
       if (snapshot !== null && (snapshot.status === "ready" || filter === "antigravity")) {

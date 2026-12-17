@@ -68,9 +68,11 @@ async function fetchAntigravityUsage(): Promise<AntigravitySnapshot> {
   const executable = windows ? "agy.exe" : "agy"
   // GUI launchers may not inherit the directory added to PATH by the CLI installer.
   const installDir = windows ? join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "agy", "bin") : join(homedir(), ".local", "bin")
+  // Disable agy's 15-minute background auto-updater: on Windows it spawns a detached console subprocess that flashes a terminal window.
+  const env: NodeJS.ProcessEnv = { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" }
   for (const command of [executable, join(installDir, executable)]) {
     try {
-      const { stdout } = await runExecFile(command, ["usage", "--json"], CLI_TIMEOUT_MS)
+      const { stdout } = await runExecFile(command, ["usage", "--json"], CLI_TIMEOUT_MS, { env })
       return readAntigravityUsage(JSON.parse(stdout))
     } catch (error) {
       if (asRecord(error)?.code !== "ENOENT") {

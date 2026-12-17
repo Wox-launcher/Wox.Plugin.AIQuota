@@ -65,8 +65,13 @@ test("refreshes from the official CLI and tries its install directory when missi
 
   await expect(provider.refresh(ctx, api)).resolves.toEqual(readAntigravityUsage(report))
   const executable = process.platform === "win32" ? "agy.exe" : "agy"
-  expect(run).toHaveBeenNthCalledWith(1, executable, ["usage", "--json"], expect.any(Number))
-  expect(run).toHaveBeenNthCalledWith(2, expect.stringMatching(/[/\\]bin[/\\]agy(?:\.exe)?$/), ["usage", "--json"], expect.any(Number))
+  const expectedOptions = expect.objectContaining({
+    env: expect.objectContaining({
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true"
+    })
+  })
+  expect(run).toHaveBeenNthCalledWith(1, executable, ["usage", "--json"], expect.any(Number), expectedOptions)
+  expect(run).toHaveBeenNthCalledWith(2, expect.stringMatching(/[/\\]bin[/\\]agy(?:\.exe)?$/), ["usage", "--json"], expect.any(Number), expectedOptions)
 
   run.mockClear().mockRejectedValue(missing)
   await expect(provider.refresh(ctx, api)).resolves.toEqual({ status: "cli_not_found" })
