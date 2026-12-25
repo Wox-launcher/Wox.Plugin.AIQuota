@@ -30,7 +30,7 @@
   "Name": "i18n:plugin_name",
   "Description": "i18n:plugin_desc",
   "Author": "Wox-launcher",
-  "Version": "0.9.1",
+  "Version": "0.9.2",
   "MinWoxVersion": "2.5.2",
   "Runtime": "nodejs",
   "Website": "https://github.com/Wox-launcher/Wox.Plugin.AIQuota",
