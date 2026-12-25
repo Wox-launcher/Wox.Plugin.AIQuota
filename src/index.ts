@@ -1,3 +1,4 @@
+import { actionIcons } from "./actionIcons"
 import type { GetWidgetSnapshotsOption, GetWidgetSnapshotsResult, WidgetMetric, WidgetSnapshot } from "@wox-launcher/wox-plugin"
 import { Context, Plugin, PluginInitParams, PublicAPI, Query, RestoreQueryResultRequest, Result, ResultAction, ResultTail } from "@wox-launcher/wox-plugin"
 
@@ -796,6 +797,7 @@ function buildCopyAction(api: PublicAPI, id: string, name: string, text: string)
   return {
     Id: id,
     Name: name,
+    Icon: actionIcons.copy,
     Action: async actionCtx => {
       await api.Copy(actionCtx, {
         type: "text",
@@ -1599,10 +1601,7 @@ function buildCursorActions(api: PublicAPI, ctx: Context, provider: CursorUsageP
     {
       Id: "refresh-cursor",
       Name: "i18n:action_refresh",
-      Icon: {
-        ImageType: "svg",
-        ImageData: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#0c4cf0" d="M12 20q-3.35 0-5.675-2.325T4 12t2.325-5.675T12 4q1.725 0 3.3.712T18 6.75V4h2v7h-7V9h4.2q-.8-1.4-2.187-2.2T12 6Q9.5 6 7.75 7.75T6 12t1.75 4.25T12 18q1.925 0 3.475-1.1T17.65 14h2.1q-.7 2.65-2.85 4.325T12 20"/></svg>`
-      },
+      Icon: actionIcons.update,
       PreventHideAfterAction: true,
       Action: async actionCtx => {
         await safeLog(api, ctx, "Info", "Refreshing Cursor usage")
@@ -1626,10 +1625,7 @@ function buildUsageRefreshActions(api: PublicAPI, ctx: Context, name: string, re
     {
       Id: "refresh-" + name.toLowerCase(),
       Name: "i18n:action_refresh",
-      Icon: {
-        ImageType: "svg",
-        ImageData: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="var(--wox-theme-icon-color)" d="M12 20q-3.35 0-5.675-2.325T4 12t2.325-5.675T12 4q1.725 0 3.3.712T18 6.75V4h2v7h-7V9h4.2q-.8-1.4-2.187-2.2T12 6Q9.5 6 7.75 7.75T6 12t1.75 4.25T12 18q1.925 0 3.475-1.1T17.65 14h2.1q-.7 2.65-2.85 4.325T12 20"/></svg>`
-      },
+      Icon: actionIcons.update,
       PreventHideAfterAction: true,
       Action: async actionCtx => {
         await safeLog(api, ctx, "Info", "Refreshing " + name + " usage")
@@ -1653,10 +1649,7 @@ function buildGrokActions(api: PublicAPI, ctx: Context, provider: GrokUsageProvi
     {
       Id: "refresh-grok",
       Name: "i18n:action_refresh",
-      Icon: {
-        ImageType: "svg",
-        ImageData: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#0c4cf0" d="M12 20q-3.35 0-5.675-2.325T4 12t2.325-5.675T12 4q1.725 0 3.3.712T18 6.75V4h2v7h-7V9h4.2q-.8-1.4-2.187-2.2T12 6Q9.5 6 7.75 7.75T6 12t1.75 4.25T12 18q1.925 0 3.475-1.1T17.65 14h2.1q-.7 2.65-2.85 4.325T12 20"/></svg>`
-      },
+      Icon: actionIcons.update,
       PreventHideAfterAction: true,
       Action: async actionCtx => {
         await safeLog(api, ctx, "Info", "Refreshing Grok usage")
@@ -1680,10 +1673,7 @@ function buildCommonActions(summaryText: string, rawText: string, api: PublicAPI
     {
       Id: "refresh",
       Name: "i18n:action_refresh",
-      Icon: {
-        ImageType: "svg",
-        ImageData: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#0c4cf0" d="M12 20q-3.35 0-5.675-2.325T4 12t2.325-5.675T12 4q1.725 0 3.3.712T18 6.75V4h2v7h-7V9h4.2q-.8-1.4-2.187-2.2T12 6Q9.5 6 7.75 7.75T6 12t1.75 4.25T12 18q1.925 0 3.475-1.1T17.65 14h2.1q-.7 2.65-2.85 4.325T12 20"/></svg>`
-      },
+      Icon: actionIcons.update,
       PreventHideAfterAction: true,
       Action: async actionCtx => {
         await safeLog(api, ctx, "Info", "Refreshing Codex usage")
@@ -1715,6 +1705,7 @@ function buildCursorErrorResult(message: string, api: PublicAPI, ctx: Context, p
       {
         Id: "copy-cursor-error",
         Name: "i18n:action_copy_error",
+        Icon: actionIcons.copy,
         IsDefault: true,
         Action: async actionCtx => {
           await api.Copy(actionCtx, {
@@ -1726,6 +1717,7 @@ function buildCursorErrorResult(message: string, api: PublicAPI, ctx: Context, p
       {
         Id: "refresh-cursor-error",
         Name: "i18n:action_retry",
+        Icon: actionIcons.update,
         PreventHideAfterAction: true,
         Action: async actionCtx => {
           await safeLog(api, ctx, "Warning", "Retrying Cursor usage fetch after error")
@@ -1758,6 +1750,7 @@ function buildClaudeErrorResult(message: string, api: PublicAPI, ctx: Context, p
       {
         Id: "copy-claude-error",
         Name: "i18n:action_copy_error",
+        Icon: actionIcons.copy,
         IsDefault: true,
         Action: async actionCtx => {
           await api.Copy(actionCtx, {
@@ -1769,6 +1762,7 @@ function buildClaudeErrorResult(message: string, api: PublicAPI, ctx: Context, p
       {
         Id: "refresh-claude-error",
         Name: "i18n:action_retry",
+        Icon: actionIcons.update,
         PreventHideAfterAction: true,
         Action: async actionCtx => {
           await safeLog(api, ctx, "Warning", "Retrying Claude usage fetch after error")
@@ -1801,6 +1795,7 @@ function buildGrokErrorResult(message: string, api: PublicAPI, ctx: Context, pro
       {
         Id: "copy-grok-error",
         Name: "i18n:action_copy_error",
+        Icon: actionIcons.copy,
         IsDefault: true,
         Action: async actionCtx => {
           await api.Copy(actionCtx, {
@@ -1812,6 +1807,7 @@ function buildGrokErrorResult(message: string, api: PublicAPI, ctx: Context, pro
       {
         Id: "refresh-grok-error",
         Name: "i18n:action_retry",
+        Icon: actionIcons.update,
         PreventHideAfterAction: true,
         Action: async actionCtx => {
           await safeLog(api, ctx, "Warning", "Retrying Grok usage fetch after error")
@@ -1844,6 +1840,7 @@ function buildErrorResult(message: string, api: PublicAPI, ctx: Context, provide
       {
         Id: "copy-error",
         Name: "i18n:action_copy_error",
+        Icon: actionIcons.copy,
         IsDefault: true,
         Action: async actionCtx => {
           await api.Copy(actionCtx, {
@@ -1855,6 +1852,7 @@ function buildErrorResult(message: string, api: PublicAPI, ctx: Context, provide
       {
         Id: "refresh-error",
         Name: "i18n:action_retry",
+        Icon: actionIcons.update,
         PreventHideAfterAction: true,
         Action: async actionCtx => {
           await safeLog(api, ctx, "Warning", "Retrying Codex usage fetch after error")
